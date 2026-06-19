@@ -1,4 +1,4 @@
-# scripts
+# fieldwork
 
 Standalone data-collection and QA scripts that feed the main projects.
 Each script is self-contained and run directly from the repo root. Output
@@ -9,15 +9,14 @@ lands in `data/` (git-ignored — kept local, not committed).
 ```
 cadastral/   darek.kg cadastral (WMS) scraping + map rendering
 listings/    real-estate listing / Instagram data QA + sampling
-data/        scraped output and large datasets (git-ignored)
+data/        scraped output and large datasets (mostly git-ignored; kg_discovery, kg_parcels, kg_splits committed)
 ```
 
 ## Setup
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt   # only folium, for cadastral/cadastr_map.py
+poetry install
+poetry shell
 ```
 
 ## Scripts
