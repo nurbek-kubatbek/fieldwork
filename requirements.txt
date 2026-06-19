@@ -1,0 +1,3 @@
+# cadastral/cadastr_map.py renders maps with folium (pulls in branca).
+# Everything else runs on the Python standard library only.
+folium==0.20.0

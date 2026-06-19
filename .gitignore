@@ -1,0 +1,12 @@
+# Data — large scraped output, kept local only
+/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor / OS
+.idea/
+.DS_Store
