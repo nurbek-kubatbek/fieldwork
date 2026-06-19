@@ -1,0 +1,1 @@
+{"bbox": [8301000, 5289000, 8303000, 5291000], "tile_size": 300, "step": 20, "layers": ["Участки ЕНИ", "Здания ЕНИ", "Улицы"], "mask": {"path": "data/kg_splits/digit_1/kvartals.jsonl", "size": 729926, "mtime": 1781815357}}

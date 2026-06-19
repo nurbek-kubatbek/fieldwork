@@ -1,5 +1,8 @@
 # Data — large scraped output, kept local only
-/data/
+/data/*
+!/data/kg_discovery
+!/data/kg_parcels
+!/data/kg_splits
 
 # Python
 __pycache__/
