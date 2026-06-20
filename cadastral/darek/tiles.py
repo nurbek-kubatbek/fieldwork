@@ -10,7 +10,7 @@ import json
 import math
 from pathlib import Path
 
-from .geometry import CoverIndex
+from .geometry import CoverIndex, covers_norm
 
 
 def generate_tiles(bbox: tuple[int, int, int, int], tile_size: int, step: int):
@@ -72,15 +72,23 @@ def generate_masked_tiles(mask: "CoverIndex", tile_size: int, step: int):
     the sequence — and therefore a stable resume-bitset index — as long as the mask is
     unchanged.
 
-    NOTE on scale: `seen` holds one entry per candidate tile, ≈ masked_area / step².
-    Fine for discovery (≈250m step, small). For a dense (20m) country-wide kvartal mask
-    that's tens of millions of entries; if memory bites there, a future variant can drop
-    `seen` and accept duplicate tiles in bbox-overlap regions (harmless — feature dedup
-    already collapses them), at the cost of a few redundant requests.
+    SPEED: each candidate cell is point-in-polygon tested against ONLY the polygon
+    currently being iterated (covers_norm on its own rings) — not the global CoverIndex.
+    The cell is by construction inside that polygon's bbox, so this is one ray cast
+    instead of a grid-hash lookup plus a ray cast per neighbouring polygon sharing the
+    cell's 64m bucket. A covered cell is inside at least the polygon that owns it, so it
+    is still emitted exactly once; `seen` is marked only on a HIT, so a cell that misses
+    this polygon can still be claimed by an overlapping one. (Trade-off: a cell in a
+    polygon's bbox but outside its irregular outline is re-tested by any other polygon
+    whose bbox also spans it — negligible for tightly-fitted kvartals, which is the lever
+    that makes the first build fast enough not to need its own process pool.)
+
+    NOTE on scale: `seen` now holds one entry per EMITTED (covered) tile, ≈ masked_area /
+    step² — fewer than before (non-covered bbox corners are no longer stored).
     """
     half = tile_size // 2
     seen: set[tuple[int, int]] = set()
-    for _norm, bounds in sorted(mask.iter_polys(), key=lambda nb: nb[1]):
+    for norm, bounds in sorted(mask.iter_polys(), key=lambda nb: nb[1]):
         minx, miny, maxx, maxy = bounds
         for kx in range(math.ceil(minx / step), math.floor(maxx / step) + 1):
             cx = kx * step
@@ -88,7 +96,7 @@ def generate_masked_tiles(mask: "CoverIndex", tile_size: int, step: int):
                 cell = (kx, ky)
                 if cell in seen:
                     continue
-                seen.add(cell)
                 cy = ky * step
-                if mask.covers(cx, cy):
+                if covers_norm(norm, cx, cy):
+                    seen.add(cell)
                     yield f"{cx - half},{cy - half},{cx + half},{cy + half}"

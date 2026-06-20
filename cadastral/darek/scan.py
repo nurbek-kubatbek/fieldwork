@@ -19,14 +19,15 @@ from .checkpoint import (
     setbit,
 )
 from .config import (
-    DEDUP_KEY_BY_LAYER,
     POLYGON_LAYERS,
     STEP,
     TILE_SIZE,
+    dedup_ident,
     feature_layer,
     slug,
 )
 from .geometry import CoverIndex
+from .probe import generate_cv_masked_tiles
 from .tiles import build_mask, generate_masked_tiles, generate_tiles, tile_count
 from .wms import RateLimiter, fetch_features
 
@@ -63,6 +64,11 @@ def scrape(
     flush_every: int = 500,
     skip_covered: bool = False,
     mask_path: Path | None = None,
+    cv_mask: bool = False,
+    cv_per_parcel: bool = False,
+    probe_mpp: float = 5.0,
+    probe_dilate_m: float = 25.0,
+    probe_rate: float = 10.0,
 ) -> None:
     """Concurrent, resumable grid scan of `bbox` for `layers`.
 
@@ -102,7 +108,41 @@ def scrape(
     masked_tiles: list[str] | None = None
     if mask_path is not None:
         mask_fp = mask_fingerprint(mask_path)
-        masked_tiles = list(generate_masked_tiles(build_mask(mask_path), TILE_SIZE, step))
+        tiles_cache_path = output_dir / f".{pass_name}.tiles"
+        # cache key captures everything that changes the tile list — including the CV-probe
+        # params, so a --cv-mask run and a plain masked run never reuse each other's cache.
+        cache_meta = {"mask_fp": mask_fp, "step": step, "tile_size": TILE_SIZE, "cv_mask": cv_mask}
+        if cv_mask:
+            cache_meta |= {"mpp": probe_mpp, "dilate_m": probe_dilate_m, "per_parcel": cv_per_parcel}
+        cache_key = json.dumps(cache_meta, sort_keys=True)
+        if tiles_cache_path.exists():
+            with tiles_cache_path.open(encoding="utf-8") as _tf:
+                if _tf.readline().rstrip("\n") == cache_key:
+                    print(f"[{pass_name}] loading tile index from cache… ", end="", flush=True)
+                    masked_tiles = [ln.rstrip("\n") for ln in _tf if ln.strip()]
+                    print(f"{len(masked_tiles):,} tiles")
+        if masked_tiles is None:
+            if cv_mask:
+                print(f"[{pass_name}] CV-probing {mask_path.name} via GetMap "
+                      f"(mpp={probe_mpp} dilate={probe_dilate_m}m rate={probe_rate}/s"
+                      f"{' per-parcel' if cv_per_parcel else ''})…", flush=True)
+
+                def _prog(done, total):
+                    print(f"\r  [{pass_name}] probed {done:,}/{total:,} kvartals…", end="", flush=True)
+
+                masked_tiles = list(generate_cv_masked_tiles(
+                    mask_path, TILE_SIZE, step,
+                    mpp=probe_mpp, dilate_m=probe_dilate_m, rate=probe_rate,
+                    per_parcel=cv_per_parcel, progress=_prog,
+                ))
+                print(f"\n  [{pass_name}] CV mask -> {len(masked_tiles):,} tiles")
+            else:
+                print(f"[{pass_name}] building tile index from mask {mask_path.name}… ", end="", flush=True)
+                masked_tiles = list(generate_masked_tiles(build_mask(mask_path), TILE_SIZE, step))
+                print(f"{len(masked_tiles):,} tiles")
+            with tiles_cache_path.open("w", encoding="utf-8") as _tf:
+                _tf.write(cache_key + "\n")
+                _tf.write("\n".join(masked_tiles) + "\n")
         if not masked_tiles:
             print(f"[{pass_name}] --mask {mask_path} produced 0 in-mask tiles — nothing to scan.")
 
@@ -114,7 +154,11 @@ def scrape(
     meta_path = output_dir / f".{pass_name}.meta.json"
     file_paths = {layer: output_dir / f"{slug(layer)}.jsonl" for layer in layers}
     seen: dict[str, set] = {layer: set() for layer in layers}
-    meta = pass_meta(bbox, step, layers, mask_fp)
+    meta_extra = (
+        {"cv": {"mpp": probe_mpp, "dilate_m": probe_dilate_m, "per_parcel": cv_per_parcel}}
+        if cv_mask else None
+    )
+    meta = pass_meta(bbox, step, layers, mask_fp, meta_extra)
     done = bytearray((total + 7) // 8)
 
     # --skip-covered uses only the polygon layers actually in this pass. The
@@ -192,8 +236,7 @@ def scrape(
             layer = feature_layer(feature)
             if layer not in seen:
                 continue  # unexpected layer in response, ignore
-            key = DEDUP_KEY_BY_LAYER.get(layer)
-            ident = feature.get("properties", {}).get(key) if key else feature.get("id")
+            ident = dedup_ident(feature)
             if ident and ident not in seen[layer]:
                 seen[layer].add(ident)
                 files[layer].write(json.dumps(feature, ensure_ascii=False) + "\n")

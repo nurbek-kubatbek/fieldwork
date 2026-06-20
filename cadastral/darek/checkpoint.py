@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 
-from .config import DEDUP_KEY_BY_LAYER, TILE_SIZE
+from .config import TILE_SIZE, dedup_ident
 
 
 def getbit(buf: bytearray, i: int) -> int:
@@ -36,15 +36,20 @@ def pass_meta(
     step: int,
     layers: tuple[str, ...],
     mask_fp: dict | None = None,
+    extra: dict | None = None,
 ) -> dict:
     """Identity of a scan pass — resume only continues if these match exactly.
 
     `mask_fp` is added only when a mask is in play, so pre-mask checkpoints (which
     have no "mask" key) still resume against an unmasked run of the same settings.
+    `extra` (e.g. the CV-probe params) is likewise folded in only when provided, so
+    plain runs keep the exact same meta they had before and still resume.
     """
     meta = {"bbox": list(bbox), "tile_size": TILE_SIZE, "step": step, "layers": list(layers)}
     if mask_fp is not None:
         meta["mask"] = mask_fp
+    if extra:
+        meta |= extra
     return meta
 
 
@@ -72,7 +77,6 @@ def rebuild_seen(
     for layer, path in file_paths.items():
         if not path.exists():
             continue
-        key = DEDUP_KEY_BY_LAYER.get(layer)
         idx = cover.get(layer) if cover else None
         with path.open(encoding="utf-8") as fh:
             for line in fh:
@@ -83,7 +87,7 @@ def rebuild_seen(
                     feat = json.loads(line)
                 except json.JSONDecodeError:
                     continue  # tolerate a torn last line from a hard crash
-                ident = feat.get("properties", {}).get(key) if key else feat.get("id")
+                ident = dedup_ident(feat)  # same fallback as handle(): id when natural key is null
                 if ident:
                     seen[layer].add(ident)
                     if idx is not None:

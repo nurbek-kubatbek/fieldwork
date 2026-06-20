@@ -1,6 +1,9 @@
 """
 Multi-layer grid-scan scraper for darek.kg — CLI entry point.
 
+>>> Full runbook (digit-split + --cv-mask workflow, resume, whole-country loop):
+>>> cadastral/docs/RUNBOOK.md
+
 Defaults to a small bbox and a low --max-tiles so a first run finishes in
 seconds. Scaling up to a whole city/country is a deliberate, explicit choice
 (see HOW TO RUN below) — raise --workers/--rate gradually and watch for
@@ -46,6 +49,17 @@ HOW TO RUN
       country-sized run costs the masked area, not the bounding rectangle. --bbox is
       ignored when --mask is set. Resume refuses if the mask file changed — use --fresh.
       (cadastral/pipeline/seed.py builds settlements.jsonl; flood.py builds kvartals.jsonl.)
+
+  CV-GUIDED MASK (--cv-mask) — skip the empty rural land INSIDE the kvartals too:
+    python3 cadastral/pipeline/scrape.py --layers "Участки ЕНИ,Здания ЕНИ,Улицы" --step 20 \
+        --mask data/kg_splits/digit_2/kvartals.jsonl --cv-mask --skip-covered \
+        --output-dir data/kg_parcels/digit_2 --workers 16 --rate 40 --probe-rate 12
+      A plain --mask still grid-samples every 20m point inside a kvartal — fatal for the
+      rural oblasts, where one kvartal can enclose ~1,800 km² of empty farmland (region 2 ≈
+      104M blind requests, ~27 days). --cv-mask instead GetMap-renders each kvartal and
+      queries ONLY where parcels/streets actually draw, skipping blank land. Lossless
+      (validated per-parcel: 0% loss incl. a 140km kvartal), 2–200x fewer requests
+      depending on how rural the kvartal is. Pair with --skip-covered. See darek/probe.py.
 
 Resume: every pass checkpoints completed tiles to .{pass}.progress (a compact
 bitset) + .{pass}.meta.json in --output-dir. Re-running the same command picks
@@ -122,11 +136,39 @@ def main() -> None:
         "generation. Intended for explicit --layers passes (the country workflow).",
     )
     parser.add_argument(
+        "--cv-mask",
+        action="store_true",
+        help="CV-guided tiles: GetMap-probe each --mask kvartal and query ONLY where parcels/"
+        "streets actually render, skipping empty rural land (lossless; needs --mask). Pair "
+        "with --skip-covered. Big win on the rural oblasts (digit_2/3/.. splits).",
+    )
+    parser.add_argument(
+        "--cv-per-parcel",
+        action="store_true",
+        help="with --cv-mask: collapse each enclosed parcel to ONE centroid query instead of "
+        "keeping its boundary points (big extra cut in dense blocks). Falls back to the line "
+        "mask wherever a parcel isn't cleanly enclosed, so it never captures fewer parcels.",
+    )
+    parser.add_argument("--probe-mpp", type=float, default=5.0,
+                        help="CV probe image resolution in m/px (<5.6 so parcels render)")
+    parser.add_argument("--probe-dilate", type=float, default=25.0,
+                        help="CV probe: grow drawn linework by this many metres (>= step/2)")
+    parser.add_argument("--probe-rate", type=float, default=10.0,
+                        help="CV probe: global GetMap requests/sec ceiling")
+    parser.add_argument(
         "--output-dir",
         default=str(DATA_DIR / "cadastral"),
         help="directory for the per-layer JSONL files",
     )
     args = parser.parse_args()
+
+    if args.cv_mask and args.mask is None:
+        raise SystemExit("--cv-mask needs --mask (the kvartal polygons to probe)")
+    if args.cv_per_parcel and not args.cv_mask:
+        raise SystemExit("--cv-per-parcel only applies with --cv-mask")
+    if args.cv_mask and not args.skip_covered:
+        print("note: --cv-mask works best with --skip-covered (dedups the boundary hits "
+              "that capture big parcels). Add it unless you have a reason not to.")
 
     bbox_values = DISTRICT_BBOXES[args.district] if args.district else tuple(int(v) for v in args.bbox.split(","))
     output_dir = Path(args.output_dir)
@@ -139,11 +181,21 @@ def main() -> None:
         resume=not args.fresh,
         skip_covered=args.skip_covered,
         mask_path=mask_path,
+        cv_mask=args.cv_mask,
+        cv_per_parcel=args.cv_per_parcel,
+        probe_mpp=args.probe_mpp,
+        probe_dilate_m=args.probe_dilate,
+        probe_rate=args.probe_rate,
     )
 
     if args.layers is not None:
         # Explicit override: one combined pass over exactly the named layers.
         layers_values = tuple(args.layers.split(","))
+        print(f"== Custom pass: {', '.join(layers_values)} ==")
+        if mask_path is not None:
+            print(f"   mask:       {mask_path}")
+        print(f"   output-dir: {output_dir}")
+        print(f"   step:       {args.step}m  workers: {args.workers}  rate: {args.rate} req/s")
         scrape(layers_values, bbox_values, output_dir, args.max_tiles, args.step, pass_name="custom", **common)
     else:
         # Two-tier default: dense pass for the small layers, coarse pass for kvartals.

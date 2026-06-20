@@ -23,21 +23,26 @@ poetry shell
 
 ### cadastral/
 
-- **`cadastr_parser.py`** — darek.kg WMS grid-scan scraper. Samples the WMS
-  `GetFeatureInfo` endpoint over a grid and routes features into per-layer
-  JSONL files. Resumable via checkpoints. Writes to `data/cadastral/` by
-  default; `--output-dir` to override.
+darek.kg WMS scraper for parcels / buildings / streets. **See
+[`cadastral/docs/RUNBOOK.md`](cadastral/docs/RUNBOOK.md) for how to run a scrape** (the
+digit-split + `--cv-mask` workflow, flags, resume, whole-country loop).
+
+- **`pipeline/scrape.py`** — the scraper. Grid-samples the WMS `GetFeatureInfo` endpoint
+  inside the masked kvartals and routes features into per-layer JSONL. Resumable. `--cv-mask`
+  GetMap-probes each kvartal and queries only where features render (huge win on rural splits).
   ```bash
-  python3 cadastral/cadastr_parser.py            # default two-tier scan
-  python3 cadastral/cadastr_parser.py --help
+  python3 cadastral/pipeline/scrape.py --layers "Участки ЕНИ,Здания ЕНИ,Улицы" \
+      --mask data/kg_splits/digit_2/kvartals.jsonl --cv-mask --skip-covered \
+      --output-dir data/kg_parcels/digit_2 --step 20 --workers 16 --rate 40 --probe-rate 12
+  python3 cadastral/pipeline/scrape.py --help
   ```
-- **`cadastr_map.py`** — renders the scraped JSONL as an interactive folium
-  map (`map.html`) for visual sanity-checking. Reads `data/cadastral/` by
-  default.
+- **`pipeline/seed.py`**, **`pipeline/flood.py`**, **`pipeline/split_kvartals.py`** — the
+  kvartal-discovery chain that produces the `data/kg_splits/digit_{N}/` masks (see RUNBOOK).
+- **`viz/live_map.py`** — watch features appear on a Leaflet map as a scrape runs.
   ```bash
-  python3 cadastral/cadastr_map.py --input-dir data/cadastral_test
+  python3 cadastral/viz/live_map.py --watch data/kg_parcels/digit_2
   ```
-- **`darek_kg_investigation_v2.md`** — research notes on the darek.kg WMS API.
+- **`docs/darek_kg_investigation_v2.md`** — research notes on the darek.kg WMS API.
 
 ### listings/
 

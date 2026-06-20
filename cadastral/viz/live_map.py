@@ -207,8 +207,10 @@ def _to_geojson(feature: dict) -> dict | None:
     geom = feature.get("geometry")
     if not geom:
         return None
-    gtype = geom["type"]
-    coords = geom["coordinates"]
+    gtype = geom.get("type")
+    coords = geom.get("coordinates")
+    if not gtype or not coords:
+        return None  # null/empty geometry (e.g. some rural land parcels) — nothing to draw
     try:
         if gtype == "MultiPolygon":
             new_coords = [[_ring_ll(ring) for ring in poly] for poly in coords]

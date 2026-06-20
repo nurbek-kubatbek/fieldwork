@@ -112,6 +112,23 @@ def feature_layer(feature: dict) -> str:
     return feature.get("id", "").rsplit(".", 1)[0]
 
 
+def dedup_ident(feature: dict) -> str | None:
+    """Stable per-feature dedup identity.
+
+    Uses the layer's natural key (DEDUP_KEY_BY_LAYER), but FALLS BACK to the feature's
+    unique `id` when that key is null. This matters for real data: rural/agricultural
+    parcels ('Тип участка (1 - сельхоз)') frequently have `Код ЕНИ` = null, yet are real
+    parcels with a unique `id`/`oid`. Keying them only on `Код ЕНИ` makes the ident falsy,
+    so they get silently dropped — losing exactly the land parcels. The `id` (e.g.
+    'Участки ЕНИ.10023645') is the stable SDE object id, identical across the overlapping
+    windows that return the same feature, so it dedups correctly.
+    """
+    layer = feature_layer(feature)
+    key = DEDUP_KEY_BY_LAYER.get(layer)
+    ident = feature.get("properties", {}).get(key) if key else None
+    return ident or feature.get("id")
+
+
 def slug(layer: str) -> str:
     """Map a WMS layer name to its output-file slug, e.g. 'Участки ЕНИ' -> 'parcels'."""
     return {
